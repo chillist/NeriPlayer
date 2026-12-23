@@ -1,0 +1,91 @@
+name: Lyric line spacing evidence
+on:
+  push:
+    branches: [codex/lyrics-line-spacing-evidence]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Prepare Gradle and Android SDK
+        run: |
+          chmod +x gradlew
+          install -Dm644 .github/scripts/maven-central-mirror.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/maven-central-mirror.init.gradle"
+      - uses: ./.github/actions/android-ndk
+      - name: Build debug application and instrumentation APKs
+        run: >-
+          python3 -B .github/scripts/retry_on_network_failure.py --
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
+          -Pkotlin.compiler.execution.strategy=in-process --stacktrace
+      - name: Upload the APKs for the emulator jobs
+        uses: actions/upload-artifact@v6
+        with:
+          name: lyric-spacing-apks
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          if-no-files-found: error
+          retention-days: 14
+  emulator:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: phone
+            profile: pixel_6
+          - lane: tablet
+            profile: medium_tablet
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: lyric-spacing-apks
+          path: apks
+      - name: Enable KVM and verify the emulator SDK
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          echo "ANDROID_SDK_ROOT=${ANDROID_HOME:?Android SDK is required}" >> "$GITHUB_ENV"
+          python3 -B .github/scripts/prepare_android_emulator.py
+      - name: Run real Android rendering tests and capture screens
+        uses: reactivecircus/android-emulator-runner@v2
+        env:
+          ANDROID_SERIAL: emulator-5554
+          EVIDENCE_LANE: ${{ matrix.lane }}
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: ${{ matrix.profile }}
+          disable-animations: true
+          emulator-boot-timeout: 900
+          pre-emulator-launch-script: python3 -B .github/scripts/prepare_android_emulator.py
+          emulator-options: -no-window -gpu swangle -no-snapshot -noaudio -no-boot-anim
+          script: bash .github/scripts/lyric_line_spacing_evidence.sh
+      - name: Upload screenshots and instrumentation logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: lyric-spacing-${{ matrix.lane }}
+          path: build/reports/lyric-spacing-evidence/
+          if-no-files-found: warn
+          retention-days: 14
