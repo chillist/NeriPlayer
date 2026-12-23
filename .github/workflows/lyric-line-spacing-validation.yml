@@ -1,0 +1,48 @@
+name: Lyric line spacing JVM validation
+on:
+  push:
+    branches: [codex/lyrics-line-spacing-validation]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Prepare CI Gradle wrapper and repositories
+        run: |
+          chmod +x gradlew
+          install -Dm644 .github/scripts/maven-central-mirror.init.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/maven-central-mirror.init.gradle"
+      - uses: ./.github/actions/android-ndk
+      - name: Run JVM regression tests and CRAP gate
+        env:
+          ROBOLECTRIC_DEPENDENCY_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2/
+        run: >-
+          python3 -B .github/scripts/retry_on_network_failure.py --
+          ./gradlew :app:verifyCrap :app:lintDebug
+          --init-script .github/scripts/jvm_test_diagnostics.init.gradle
+          --init-script .github/scripts/jvm_test_retry.init.gradle
+          --warning-mode all --stacktrace
+      - name: Upload test and quality reports
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: lyric-spacing-jvm-reports
+          path: |
+            **/build/reports/tests/**
+            **/build/test-results/**/*.xml
+            **/build/reports/crap/**
+            **/build/reports/lint-results-debug.html
+          if-no-files-found: warn
+          retention-days: 14
